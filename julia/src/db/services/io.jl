@@ -178,7 +178,7 @@ function reconstruct_pipeline(root::EzXML.Node, version_id::Int)
         # (small pipelines are valid - matplotlib examples have only 3 modules!)
         if !isempty(pipeline.modules)
             # Check if modules have real types (not Nothing)
-            has_real_types = any(m -> m.descriptor.module_type !== Nothing, values(pipeline.modules))
+            has_real_types = any(m -> !(m.descriptor.module_type in (Nothing, WorkflowGroup)), values(pipeline.modules))
             if has_real_types || isempty(pipeline.modules)
                 return pipeline
             else
@@ -197,6 +197,11 @@ function reconstruct_pipeline(root::EzXML.Node, version_id::Int)
             action_chain = build_action_chain(actions, version_id)
             for action in action_chain
                 replay_action!(builder, action)
+            end
+            inside = pipeline_in_group(builder)
+            if inside !== nothing
+                println("  ✓ This version is one group, showing its $(length(inside.modules)) modules")
+                return inside
             end
             pipeline = build_pipeline_from_state_lightweight(builder)
 
@@ -220,7 +225,33 @@ function reconstruct_pipeline(root::EzXML.Node, version_id::Int)
     end
 
     println("  Using <workflow> element as fallback...")
+    return pipeline_from_workflow(workflow_elem)
+end
 
+"""
+    pipeline_in_group(builder::PipelineBuilder) -> Union{Pipeline, Nothing}
+
+The pipeline inside a group, if that group is the whole version. Groups cannot
+be executed yet, but this can. Returns `nothing` if there are other modules, or
+if something in the group is not available or is a group itself.
+"""
+function pipeline_in_group(builder::PipelineBuilder)
+    length(builder.modules) == 1 || return nothing
+    workflow = only(values(builder.modules))["workflow"]
+    workflow === nothing && return nothing
+    any(kind -> findfirst(".//$kind", workflow) !== nothing, ("group", "abstraction")) && return nothing
+    pipeline = pipeline_from_workflow(workflow)
+    is_complete = pipeline !== nothing && length(pipeline.modules) == length(findall(".//module", workflow))
+    return is_complete ? pipeline : nothing
+end
+
+"""
+    pipeline_from_workflow(workflow_elem::EzXML.Node) -> Union{Pipeline, Nothing}
+
+Build a pipeline from a <workflow> element, which has a whole workflow. Modules
+that are not registered are left out, with a warning.
+"""
+function pipeline_from_workflow(workflow_elem::EzXML.Node)
     # Find modules within the workflow element only
     modules_elems = findall(".//module", workflow_elem)
 

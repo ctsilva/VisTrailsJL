@@ -38,6 +38,7 @@ const TEST_SUITES = Dict(
         "tests" => [
             "test_vistrail.jl",
             "test_action_replay.jl",
+            "test_replay_changes.jl",
             "test_version_tree_structure.jl",
             "test_tags.jl"
         ]

@@ -8,6 +8,22 @@ This is the proper way to build a pipeline at any version.
 using EzXML
 
 """
+    WorkflowGroup
+
+Type of modules that stand for a whole workflow: groups, and abstractions
+(subworkflows). They are kept when a version is reconstructed, with their
+connections and parameters, but they cannot be executed yet.
+"""
+struct WorkflowGroup end
+
+function compute(mod::ModuleInstance, ::Type{WorkflowGroup})
+    error("Cannot execute $(mod.descriptor.name): groups and subworkflows are not supported yet")
+end
+
+# These share the IDs of modules
+const MODULE_KINDS = ("module", "group", "abstraction")
+
+"""
     PipelineBuilder
 
 Mutable state used during action replay to build up a pipeline.
@@ -119,99 +135,13 @@ function replay_add!(builder::PipelineBuilder, add_op::EzXML.Node)
         return
     end
 
-    what = attrs["what"]
-    obj_id = parse(Int, attrs["objectId"])
-
     # Get the actual element being added (child of <add>)
     elem = findfirst("*", add_op)
     if elem === nothing
         return
     end
 
-    if what == "module"
-        # Add a module
-        mod_attrs = attrs_dict(elem)
-        builder.modules[obj_id] = Dict{String, Any}(
-            "id" => obj_id,
-            "name" => get(mod_attrs, "name", ""),
-            "package" => get(mod_attrs, "package", ""),
-            "namespace" => get(mod_attrs, "namespace", ""),
-            "functions" => Int[],
-            "location" => nothing
-        )
-
-    elseif what == "connection"
-        # Add a connection
-        builder.connections[obj_id] = Dict{String, Any}(
-            "id" => obj_id,
-            "ports" => Dict{String, Any}()
-        )
-
-    elseif what == "function"
-        # Add a function (parameter group) to a module
-        parent_id = parse(Int, attrs["parentObjId"])
-        func_attrs = attrs_dict(elem)
-
-        builder.functions[obj_id] = Dict{String, Any}(
-            "id" => obj_id,
-            "name" => get(func_attrs, "name", ""),
-            "parameters" => Int[]
-        )
-
-        # Link to parent module
-        if haskey(builder.modules, parent_id)
-            push!(builder.modules[parent_id]["functions"], obj_id)
-        end
-
-    elseif what == "parameter"
-        # Add a parameter to a function
-        parent_id = parse(Int, attrs["parentObjId"])
-        param_attrs = attrs_dict(elem)
-
-        builder.parameters[obj_id] = Dict{String, Any}(
-            "id" => obj_id,
-            "name" => get(param_attrs, "name", ""),
-            "type" => get(param_attrs, "type", ""),
-            "val" => get(param_attrs, "val", "")
-        )
-
-        # Link to parent function
-        if haskey(builder.functions, parent_id)
-            push!(builder.functions[parent_id]["parameters"], obj_id)
-        end
-
-    elseif what == "location"
-        # Add location to a module
-        parent_id = parse(Int, attrs["parentObjId"])
-        loc_attrs = attrs_dict(elem)
-
-        builder.locations[obj_id] = Dict{String, Any}(
-            "id" => obj_id,
-            "x" => get(loc_attrs, "x", "0"),
-            "y" => get(loc_attrs, "y", "0")
-        )
-
-        # Link to parent module
-        if haskey(builder.modules, parent_id)
-            builder.modules[parent_id]["location"] = obj_id
-        end
-
-    elseif what == "port"
-        # Add a port to a connection
-        parent_id = parse(Int, attrs["parentObjId"])
-        port_attrs = attrs_dict(elem)
-
-        port_type = get(port_attrs, "type", "")
-
-        if haskey(builder.connections, parent_id)
-            builder.connections[parent_id]["ports"][port_type] = Dict{String, Any}(
-                "moduleId" => parse(Int, get(port_attrs, "moduleId", "0")),
-                "moduleName" => get(port_attrs, "moduleName", ""),
-                "name" => get(port_attrs, "name", ""),
-                "signature" => get(port_attrs, "signature", "")
-            )
-        end
-    end
+    add_object!(builder, attrs["what"], parse(Int, attrs["objectId"]), parent_id(attrs), elem)
 end
 
 """
@@ -221,33 +151,13 @@ Process a <delete> operation.
 """
 function replay_delete!(builder::PipelineBuilder, delete_op::EzXML.Node)
     attrs = attrs_dict(delete_op)
-    what = attrs["what"]
-    obj_id = parse(Int, attrs["objectId"])
-
-    if what == "module"
-        delete!(builder.modules, obj_id)
-    elseif what == "connection"
-        delete!(builder.connections, obj_id)
-    elseif what == "function"
-        delete!(builder.functions, obj_id)
-    elseif what == "parameter"
-        delete!(builder.parameters, obj_id)
-    elseif what == "location"
-        delete!(builder.locations, obj_id)
-    elseif what == "port"
-        parent_id = parse(Int, attrs["parentObjId"])
-        if haskey(builder.connections, parent_id)
-            # Remove port by type
-            # This is simplified - would need to match exact port
-            # For now, just note that the connection may be invalid
-        end
-    end
+    delete_object!(builder, attrs["what"], parse(Int, attrs["objectId"]))
 end
 
 """
     replay_change!(builder::PipelineBuilder, change_op::EzXML.Node)
 
-Process a <change> operation.
+Process a <change> operation: a new object takes the place of an old one.
 """
 function replay_change!(builder::PipelineBuilder, change_op::EzXML.Node)
     attrs = attrs_dict(change_op)
@@ -261,33 +171,119 @@ function replay_change!(builder::PipelineBuilder, change_op::EzXML.Node)
         return
     end
 
-    # Delete old object directly (don't call replay_delete! as it expects different attributes)
-    if what == "module"
-        delete!(builder.modules, old_id)
+    delete_object!(builder, what, old_id)
+    add_object!(builder, what, new_id, parent_id(attrs), elem; replaces=old_id)
+end
+
+# Modules and connections have no parent
+function parent_id(attrs)
+    id = tryparse(Int, get(attrs, "parentObjId", ""))
+    return id === nothing ? -1 : id
+end
+
+"""
+    add_object!(builder, what, obj_id, parent_id, elem; replaces=obj_id)
+
+Add an object to the state, and link it to its parent. It takes the position
+of the object that it `replaces`, as the order of parameters matters.
+"""
+function add_object!(builder::PipelineBuilder, what::AbstractString, obj_id::Int, parent_id::Int,
+                     elem::EzXML.Node; replaces::Int=obj_id)
+    elem_attrs = attrs_dict(elem)
+
+    if what in MODULE_KINDS
+        builder.modules[obj_id] = Dict{String, Any}(
+            "id" => obj_id,
+            "kind" => String(what),
+            "name" => get(elem_attrs, "name", ""),
+            "package" => get(elem_attrs, "package", ""),
+            "namespace" => get(elem_attrs, "namespace", ""),
+            "functions" => Int[],
+            "location" => nothing,
+            # What is in a group. A subworkflow is in a file of its own.
+            "workflow" => what == "group" ? findfirst("workflow", elem) : nothing
+        )
+
     elseif what == "connection"
-        delete!(builder.connections, old_id)
+        builder.connections[obj_id] = Dict{String, Any}(
+            "id" => obj_id,
+            "ports" => Dict{String, Any}()
+        )
+
     elseif what == "function"
-        delete!(builder.functions, old_id)
-    elseif what == "parameter"
-        delete!(builder.parameters, old_id)
-    elseif what == "location"
-        delete!(builder.locations, old_id)
-    end
-
-    # Create/update new object
-    if what == "location"
-        parent_id = parse(Int, attrs["parentObjId"])
-        loc_attrs = attrs_dict(elem)
-
-        builder.locations[new_id] = Dict{String, Any}(
-            "id" => new_id,
-            "x" => get(loc_attrs, "x", "0"),
-            "y" => get(loc_attrs, "y", "0")
+        # A function is a group of parameters of a module
+        builder.functions[obj_id] = Dict{String, Any}(
+            "id" => obj_id,
+            "name" => get(elem_attrs, "name", ""),
+            "parameters" => Int[]
         )
 
         if haskey(builder.modules, parent_id)
-            builder.modules[parent_id]["location"] = new_id
+            link_object!(builder.modules[parent_id]["functions"], obj_id, replaces)
         end
+
+    elseif what == "parameter"
+        builder.parameters[obj_id] = Dict{String, Any}(
+            "id" => obj_id,
+            "name" => get(elem_attrs, "name", ""),
+            "type" => get(elem_attrs, "type", ""),
+            "val" => get(elem_attrs, "val", "")
+        )
+
+        if haskey(builder.functions, parent_id)
+            link_object!(builder.functions[parent_id]["parameters"], obj_id, replaces)
+        end
+
+    elseif what == "location"
+        builder.locations[obj_id] = Dict{String, Any}(
+            "id" => obj_id,
+            "x" => get(elem_attrs, "x", "0"),
+            "y" => get(elem_attrs, "y", "0")
+        )
+
+        if haskey(builder.modules, parent_id)
+            builder.modules[parent_id]["location"] = obj_id
+        end
+
+    elseif what == "port"
+        # Add a port to a connection
+        if haskey(builder.connections, parent_id)
+            builder.connections[parent_id]["ports"][get(elem_attrs, "type", "")] = Dict{String, Any}(
+                "moduleId" => parse(Int, get(elem_attrs, "moduleId", "0")),
+                "moduleName" => get(elem_attrs, "moduleName", ""),
+                "name" => get(elem_attrs, "name", ""),
+                "signature" => get(elem_attrs, "signature", "")
+            )
+        end
+    end
+end
+
+function link_object!(ids::Vector{Int}, id::Int, replaces::Int)
+    position = findfirst(==(replaces), ids)
+    if position === nothing
+        push!(ids, id)
+    else
+        ids[position] = id
+    end
+end
+
+"""
+    delete_object!(builder, what, obj_id)
+
+Remove an object from the state. Its parent keeps the ID, which is ignored when
+the pipeline is built. A port goes away with its connection.
+"""
+function delete_object!(builder::PipelineBuilder, what::AbstractString, obj_id::Int)
+    if what in MODULE_KINDS
+        delete!(builder.modules, obj_id)
+    elseif what == "connection"
+        delete!(builder.connections, obj_id)
+    elseif what == "function"
+        delete!(builder.functions, obj_id)
+    elseif what == "parameter"
+        delete!(builder.parameters, obj_id)
+    elseif what == "location"
+        delete!(builder.locations, obj_id)
     end
 end
 
@@ -320,7 +316,7 @@ function build_pipeline_from_state_lightweight(builder::PipelineBuilder)
         descriptor = ModuleDescriptor(
             full_package,
             name,
-            Nothing,  # No compute function
+            mod_data["kind"] == "module" ? Nothing : WorkflowGroup,  # No compute function
             InputPort[],  # Ports will be inferred from connections
             OutputPort[],
             Tuple{String, Type}[]
@@ -428,6 +424,19 @@ function build_pipeline_from_state_lightweight(builder::PipelineBuilder)
 end
 
 """
+    add_group!(pipeline::Pipeline, package::String, name::String) -> ModuleInstance
+
+Add a group or a subworkflow. These are not in the module registry.
+"""
+function add_group!(pipeline::Pipeline, package::String, name::String)
+    descriptor = ModuleDescriptor(package, name, WorkflowGroup, InputPort[], OutputPort[], Tuple{String, Type}[])
+    mod = ModuleInstance(pipeline.next_module_id, descriptor)
+    pipeline.next_module_id += 1
+    pipeline.modules[mod.id] = mod
+    return mod
+end
+
+"""
     build_pipeline_from_state(builder::PipelineBuilder) -> Pipeline
 
 Convert the builder state into an actual Pipeline object.
@@ -451,7 +460,11 @@ function build_pipeline_from_state(builder::PipelineBuilder)
 
         # Add module to pipeline
         try
-            mod = add_module!(pipeline, full_package, name)
+            mod = if mod_data["kind"] == "module"
+                add_module!(pipeline, full_package, name)
+            else
+                add_group!(pipeline, full_package, name)
+            end
             module_id_map[xml_id] = mod.id
 
             # Add parameters from functions

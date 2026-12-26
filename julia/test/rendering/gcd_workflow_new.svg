@@ -31,17 +31,21 @@
 
   <!-- Modules -->
   <g class="module-group" id="module-2">
-    <rect class="module" x="88.31872513029998" y="148.52557774700003" width="157.60000000000002" height="70.0" rx="5"/>
-    <text class="module-text" x="167.1187251303" y="183.52557774700003">StandardOutput</text>
-    <rect class="port" x="96.31872513029998" y="156.52557774700003" width="6.0" height="6.0"/>
+    <rect class="module" x="60.817036013000006" y="165.44579832579998" width="140.0" height="70.0" rx="5"/>
+    <text class="module-text" x="130.817036013" y="200.44579832579998">While</text>
+    <rect class="port" x="186.817036013" y="221.44579832579998" width="6.0" height="6.0"/>
+  </g>
+  <g class="module-group" id="module-3">
+    <rect class="module" x="109.13576114329999" y="273.9713760728" width="157.60000000000002" height="70.0" rx="5"/>
+    <text class="module-text" x="187.9357611433" y="308.9713760728">StandardOutput</text>
+    <rect class="port" x="117.13576114329999" y="281.9713760728" width="6.0" height="6.0"/>
   </g>
   <g class="module-group" id="module-1">
     <rect class="module" x="40.0" y="40.0" width="140.0" height="70.0" rx="5"/>
-    <text class="module-text" x="110.0" y="75.0">While</text>
-    <rect class="port" x="166.0" y="96.0" width="6.0" height="6.0"/>
+    <text class="module-text" x="110.0" y="75.0">Group</text>
   </g>
 
   <!-- Connections -->
-  <path class="connection" d="M 169.0,99.0 C 169.0,123.21023109880001 99.31872513029998,135.3153466482 99.31872513029998,159.52557774700003"/>
+  <path class="connection" d="M 189.817036013,224.44579832579998 C 189.817036013,248.6560294246 120.13576114329999,260.761144974 120.13576114329999,284.9713760728"/>
 
 </svg>
